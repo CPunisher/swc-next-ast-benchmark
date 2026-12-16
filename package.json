@@ -1,0 +1,9 @@
+{
+  "name": "swc-next-ast-benchmark",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "corpus": "node bench/corpus.mjs",
+    "bench": "node bench/run.mjs"
+  }
+}

@@ -1,53 +1,89 @@
-# SWC Next AST benchmark
+# SWC Next AST & JS plugin benchmark
 
-Compare the ESTree object API at the common ancestor `250fe5438` with the AstView API at `999405a00` from [SWC Next #1487](https://github.com/swc-project/swc-next/pull/1487). Each file goes through one public parse, five JavaScript plugin passes on the same AST, and one public, checked `generateSync` call.
+Measure the JavaScript API `transformSync` and JS plugin performance of local SWC Next builds (`npm/transformer/dist/index.js` or `npm/core/dist/index.js`) across the [react-dashboard](https://github.com/rspack-contrib/build-tools-performance/tree/2ab170cfb8e9376a301d691ea05d01851e72f2d7/cases/react-dashboard) corpus.
 
-## Inputs
+## Setup
 
-The corpus generator reads the original JS, JSX, TS, TSX and declaration files under [react-dashboard](https://github.com/rspack-contrib/build-tools-performance/tree/2ab170cfb8e9376a301d691ea05d01851e72f2d7/cases/react-dashboard), plus the JS-family files loaded by its Rspack production compilation before tree shaking. This includes lazy routes, production dependency entry points and transitive dependencies. Each physical source is included once. All runners download the same compressed UTF-8 corpus, ordered by portable file ID.
+1. Download and build the pinned `react-dashboard` corpus into `results/corpus.json.gz`:
+
+```sh
+npm run corpus
+```
+
+This clones the pinned `rspack-contrib/build-tools-performance` revision into `fixture/`, installs its locked dependencies via `pnpm`, and writes `results/corpus.json.gz`. You can also pass an existing dashboard checkout path directly:
+
+```sh
+node bench/corpus.mjs /path/to/cases/react-dashboard
+```
+
+2. Build SWC Next in your local workspace (`../swc-next`):
+
+```sh
+cd ../swc-next
+pnpm --filter @swc-next/transformer build --release
+pnpm --filter @swc-next/transformer build:js
+```
+
+## Usage
+
+### Benchmark the local workspace build
+
+By default, `npm run bench` loads `../swc-next/npm/transformer/dist/index.js` (or `SWC_NEXT_ENTRY` if set):
+
+```sh
+npm run bench
+
+# Or point to another local build entry (for example @swc-next/core)
+node bench/run.mjs --entry ../swc-next/npm/core/dist/index.js
+
+# Run built-in transformer only (without JS plugins)
+node bench/run.mjs --plugins none
+```
+
+### Compare two local SWC Next builds (A/B)
+
+Build both revisions with the same release profile and Node.js version, then pass the absolute path to each build's JS entry:
+
+```sh
+node bench/run.mjs \
+  --baseline /absolute/path/to/baseline/npm/transformer/dist/index.js \
+  --candidate /absolute/path/to/candidate/npm/transformer/dist/index.js
+```
+
+A negative percentage change means the candidate is faster.
+
+### Options
+
+| Flag | Default | Description |
+| --- | --- | --- |
+| `--entry <specifier>` | `../swc-next/npm/transformer/dist/index.js` | Single SWC Next entry path or package name |
+| `--baseline <specifier>` | — | Baseline SWC Next entry path or package name (A/B mode) |
+| `--candidate <specifier>` | — | Candidate SWC Next entry path or package name (A/B mode) |
+| `--corpus <file>` | `./results/corpus.json.gz` | Path to the compressed corpus file |
+| `--plugins <all\|none>` | `all` | Run all 5 JS plugins (`afterParse`) or built-in transformer only |
+| `--comments <none\|all>` | `all` | SWC Next `comments` option |
+| `--trials <count>` | `3` | Independent fresh Node.js processes per build |
+| `--rounds <count>` | `3` | Timed full-corpus passes per process (keeps fastest round) |
+| `--warmup <count>` | `128` | Evenly spaced corpus files transformed before timing |
+| `--json <file>` | — | Write structured JSON results to a file |
 
 ## Plugins
 
-| Plugin             | Edit                                                                                                                               |
-| ------------------ | ---------------------------------------------------------------------------------------------------------------------------------- |
-| Inline environment | Replace direct reads of `process.env.NODE_ENV` with a production string, using a bundler-style global define.                      |
-| ESM extensions     | Resolve extensionless relative imports, exports and literal dynamic imports inside the corpus and emit their JS output extensions. |
-| Strip JSX markers  | Remove JSX attributes used for test IDs and dashboard readiness checks.                                                            |
-| Fold numbers       | Fold literal addition, subtraction and multiplication that produce nonnegative safe integers.                                      |
-| Expand shorthand   | Expand object-literal shorthand properties, preserving destructuring and the special `__proto__` key.                              |
+All five plugins use SWC Next's `transformSync({ plugins })` `JsPlugin` interface (`stage: "afterParse"`):
 
-These are focused, Babel-style transforms implemented with the native visitor convention of each API. Every plugin walks every file. The suite counts actual edits and files matched.
+| Plugin | Edit |
+| --- | --- |
+| `inline-env` | Replace direct reads of `process.env.NODE_ENV` with `"production"`. |
+| `esm-extensions` | Resolve extensionless relative imports, exports, and literal dynamic imports inside the corpus and emit their JS output extensions. |
+| `strip-jsx-markers` | Remove JSX attributes used for test IDs and dashboard readiness checks. |
+| `fold-numbers` | Fold literal addition, subtraction, and multiplication that produce nonnegative safe integers. |
+| `expand-shorthand` | Expand object-literal shorthand properties, preserving destructuring and `__proto__`. |
 
-## Run
+## Methodology
 
-Run **AST benchmark** from [GitHub Actions](https://github.com/chenjiahan/swc-next-ast-benchmark/actions/workflows/benchmark.yml), or push to `main`. The workflow pins the fixture, both compiler revisions and Node.js, and builds both native bindings in release mode on each operating system.
-
-For local runs, follow the checkout and build steps in [.github/workflows/benchmark.yml](.github/workflows/benchmark.yml). Run `node corpus.mjs /path/to/cases/react-dashboard` with the dashboard's locked dependencies installed, then `node compare.mjs` from this repository.
-
-## Measurements
-
-Both engines parse with comments enabled and access the program and comments during the parse phase. Each run preloads the source, builds its walkers once, warms the whole corpus once, collects garbage and measures one more complete pass. Each pair uses fresh, sequential Node processes and the order alternates between pairs. The default is six pairs; set `BENCH_PAIRS` to a positive even number of at least two to change it.
-
-The log and job summary report median times for parsing, each transform, all five transforms, printing and the pipeline. Per-sample stage sums and wall times are recorded separately. The latter includes per-file bookkeeping. Startup, file I/O, corpus decompression, warmup and correctness checks run outside the measurement.
-
-Before timing, the suite verifies a representative edit from each plugin, reparses every printed file with Babel, and compares output hashes and per-plugin edit counts across engines for every file. Artifacts include a machine-readable sample report and Markdown summary. Compare ratios within each runner; hosted runner hardware varies.
-
-## Optimization experiment
-
-After the original benchmark, run `node prepare-index.mjs` and `node optimize.mjs`. The experiment uses the same native releases, inputs, five rules and checked printer. Each of the twelve variants gets twelve samples by default. Their positions and immediate predecessors rotate between rounds. Set `BENCH_ROUNDS` for shorter local runs.
-
-| Strategy                | What happens inside the timed pipeline                                                                                                               |
-| ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Original                | Run all five visitors in five ordered passes.                                                                                                        |
-| Fused                   | Merge the five visitors into one tree traversal. This measures a scheduling change. Overlapping plugins can observe a different order.               |
-| ESTree object index     | Build a candidate index by walking the decoded objects, then apply the rules in order.                                                               |
-| ESTree decode index     | Record candidates while decoding ordinary ESTree objects. Candidate discovery is included in parse time.                                             |
-| ESTree pool index       | Add a printer fast path to the decode index. Eligible string literals store the quoted spelling once and reference its UTF-8 interior for the value. |
-| AstView flat index      | Scan the binary kind and payload columns. Handle top-level static imports directly, with walker fallbacks for nested or dynamic forms.               |
-| AstView range index     | Also share eligible raw and cooked string ranges when editing static imports.                                                                        |
-| AstView reachable index | Also follow native child IDs for dynamic modules and shorthand properties. This removes additional wrapper allocations and full visitor passes.      |
-| Plain I/O               | Parse and print the original program with zero plugins. This control generates different output from the transformed runs.                           |
-
-The indexed strategies specialize in these five rules. Both engines use the same shortcut for normalized relative paths. Indexing, module resolution and edits are timed for every file, including the measured pass after warmup. There is no result cache across files or runs. The AstView prototypes use the pinned private binary layout. The ESTree codec prototypes build into separate bundles. The original bundles and the checked native printer are used as correctness references.
-
-The harness compares the output hash and all five edit counts for each file, and reparses all outputs with Babel. Additional fixtures test ordered plugins with edits inside deleted JSX attributes, assignment patterns, escaped identifiers, quoted and Unicode module names, nested modules and dynamic imports. The controls are compared to each other. CI logs and artifacts report stage medians, whole-pipeline wall times, and the raw samples for each runner.
+- Each trial runs in a fresh Node.js worker process (`--expose-gc`) to avoid cross-trial JIT and heap drift.
+- In A/B comparison mode, baseline and candidate order alternates on every trial (`baseline -> candidate`, then `candidate -> baseline`, etc.).
+- Module loading, corpus decompression, options construction, smoke checks, and warm-up happen outside the timer.
+- Each trial runs GC before each timed full-corpus pass, records `bestMs` (the fastest round) to filter GC and scheduler spikes, and reports the median and trial range across all trials.
+- Output character totals, per-plugin edit counts, and failures are verified deterministically across rounds and trials.
+- Changes smaller than the observed trial spread are flagged as inconclusive.

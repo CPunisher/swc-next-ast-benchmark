@@ -1,4 +1,3 @@
-/build
-/results
-/fixture
 node_modules/
+fixture/
+results/

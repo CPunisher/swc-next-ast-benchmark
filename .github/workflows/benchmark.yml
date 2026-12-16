@@ -1,19 +1,18 @@
-name: AST benchmark
+name: SWC Next AST benchmark
 on:
-  push:
-    branches: [main]
   workflow_dispatch:
+    inputs:
+      entry:
+        description: SWC Next package specifier or path to benchmark
+        default: '@swc-next/transformer'
+        required: false
 
 permissions:
   contents: read
 
-defaults:
-  run:
-    shell: bash
-
 jobs:
   corpus:
-    name: Prepare React dashboard corpus
+    name: Prepare react-dashboard corpus
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     env:
@@ -36,71 +35,32 @@ jobs:
       - name: Install locked dashboard dependencies
         working-directory: fixture
         run: pnpm install --frozen-lockfile --filter performance-compare --filter react-dashboard
-      - run: node corpus.mjs fixture/cases/react-dashboard
+      - run: node bench/corpus.mjs fixture/cases/react-dashboard
       - uses: actions/upload-artifact@v4
         with:
           name: dashboard-corpus
           path: results/corpus.json.gz
           retention-days: 7
 
-  benchmark:
-    name: Benchmark (${{ matrix.os }})
+  measure:
+    name: Benchmark
     needs: corpus
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [windows-2025, macos-15, ubuntu-24.04]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
-      - if: runner.os == 'Windows'
-        run: git config --global core.longpaths true && git config --global core.autocrlf false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          persist-credentials: false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          repository: swc-project/swc-next
-          ref: 250fe5438b8f585a69011c85064e692771c151ed
-          path: build/estree
-          persist-credentials: false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          repository: swc-project/swc-next
-          ref: 999405a004ae50ad342aea56e91df26cb3b86b36
-          path: build/view
           persist-credentials: false
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
         with:
           node-version: 24.19.0
-          package-manager-cache: false
-      - run: npm install --global --force pnpm@11.17.0
-      - name: Build both Node APIs in release mode
-        run: |
-          for engine in estree view; do
-            (
-              cd "build/$engine"
-              rustc --version
-              pnpm install --frozen-lockfile --filter @swc-next/core... --filter swc-next
-              pnpm --filter @swc-next/core build --release
-              pnpm --filter @swc-next/core build:js
-            )
-          done
       - uses: actions/download-artifact@v4
         with:
           name: dashboard-corpus
           path: results
-      - name: Verify outputs and benchmark parse, five transforms and print
-        run: node compare.mjs
-      - name: Build the experimental ESTree codecs
-        run: node prepare-index.mjs
-      - name: Verify and benchmark optimized pipelines
-        run: node optimize.mjs
+      - run: npm run bench -- --entry "${{ inputs.entry || '@swc-next/transformer' }}" --json results/summary.json
       - uses: actions/upload-artifact@v4
         with:
-          name: results-${{ matrix.os }}
-          path: |
-            results/summary.md
-            results/samples.json
-            results/optimization.md
-            results/optimization.json
+          name: benchmark-results
+          path: results/summary.json
+          if-no-files-found: error
